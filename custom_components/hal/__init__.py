@@ -1,260 +1,200 @@
 """The HAL CA1006 multi-zone amplifier integration."""
 
-import asyncio
-from datetime import timedelta
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
 
 import voluptuous as vol
-
-# from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-
-from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
-from homeassistant.core import HomeAssistant
-
+from halca1006 import HALProtocol
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PORT, Platform
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
 from .const import (
+    CONF_HAL_NAME,
+    CONF_HAL_SELECT_INTERVAL,
+    DEFAULT_HAL_NAME,
+    DEFAULT_SELECT_INTERVAL,
     DOMAIN,
     MANUFACTURER,
     MODEL,
-    CONF_HAL_NAME,
-    DEFAULT_HAL_NAME,
-    CONF_HAL_SELECT_INTERVAL,
-    DEFAULT_SELECT_INTERVAL,
-    HAL_OBJECT,
-    HAL_COORDINATOR,
-    HAL_VERSION,
-    HAL_SCAN_INTERVAL,
-    HAL_CONNECT_RETRY_INTERVAL,
-    SERVICE_TURN_OFF,
-    SERVICE_INTERCOM_ENABLE,
     SERVICE_INTERCOM_DISABLE,
+    SERVICE_INTERCOM_ENABLE,
     SERVICE_SET_SELECT_INTERVAL,
+    SERVICE_TURN_OFF,
 )
+from .coordinator import HALDataUpdateCoordinator
+from .data import HALRuntimeData
+from .migration import async_migrate_entry as async_migrate_entry
 
-SERVICE_TURN_OFF_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str,
-    }
-)
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
-SERVICE_INTERCOM_ENABLE_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str,
-    }
-)
+    from homeassistant.core import HomeAssistant, ServiceCall
 
-SERVICE_INTERCOM_DISABLE_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str,
-    }
-)
-
-SERVICE_SET_SELECT_INTERVAL_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str,
-        vol.Required(CONF_HAL_SELECT_INTERVAL, default=DEFAULT_SELECT_INTERVAL): float,
-    }
-)
-
-PLATFORMS = ["media_player"]
-
-from homeassistant.components.media_player import PLATFORM_SCHEMA, MediaPlayerEntity
-from homeassistant.const import (
-    CONF_HOST,
-    CONF_NAME,
-    CONF_PORT,
-    EVENT_HOMEASSISTANT_STOP,
-)
-from homeassistant.core import callback
-
-from halca1006 import HALProtocol
-import logging
+    from .data import HALConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
-hal_collect = {}
+
+PLATFORMS: list[Platform] = [Platform.MEDIA_PLAYER]
+
+_SERVICE_SCHEMAS = {
+    SERVICE_TURN_OFF: vol.Schema(
+        {vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str}
+    ),
+    SERVICE_INTERCOM_ENABLE: vol.Schema(
+        {vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str}
+    ),
+    SERVICE_INTERCOM_DISABLE: vol.Schema(
+        {vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str}
+    ),
+    SERVICE_SET_SELECT_INTERVAL: vol.Schema(
+        {
+            vol.Required(CONF_HAL_NAME, default=DEFAULT_HAL_NAME): str,
+            vol.Required(
+                CONF_HAL_SELECT_INTERVAL, default=DEFAULT_SELECT_INTERVAL
+            ): vol.Coerce(float),
+        }
+    ),
+}
 
 
-async def async_setup(hass: HomeAssistant, config: dict):
-    """Set up the HAL CA1006 multi-zone amplifier component."""
-    _LOGGER.debug(f"hal.__init__.async_setup():hass ={hass}, config = {config}")
-    hass.data.setdefault(DOMAIN, {})
-    conf = config.get(DOMAIN)
-    _LOGGER.debug(f"hal.__init__.async_setup():config.get({DOMAIN}) = {conf}")
+def _get_runtime_data(hass: HomeAssistant, hal_name: str) -> HALRuntimeData:
+    """Return the loaded runtime data for a named HAL device."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if (
+            entry.state is ConfigEntryState.LOADED
+            and entry.data.get(CONF_HAL_NAME) == hal_name
+        ):
+            return entry.runtime_data
 
-    # Setup services
-    _LOGGER.debug(f"async_setp: Setting up services.")
+    _LOGGER.error("HAL device %s is not loaded", hal_name)
+    raise HomeAssistantError
 
-    _LOGGER.debug(f"Defining turn_off service")
 
-    async def turn_off(service):
-        """Turn off all zones."""
-        hal_name = service.data[CONF_HAL_NAME]
-        _LOGGER.debug(f"turn_off: Turning off HAL unit {hal_name} from {hal_collect}.")
-        await hass.async_add_executor_job(hal_collect[hal_name].turn_off)
+def _make_command_handler(
+    hass: HomeAssistant, command: Callable[[HALProtocol], Awaitable[bool]]
+) -> Callable[[ServiceCall], Awaitable[None]]:
+    """Create a service handler for an async HAL command."""
 
-    _LOGGER.debug(
-        f"async_setp: Registering service {SERVICE_TURN_OFF} for domain {DOMAIN} "
-        f"with schema {SERVICE_TURN_OFF_SCHEMA}."
-    )
-    hass.services.async_register(
-        DOMAIN, SERVICE_TURN_OFF, turn_off, schema=SERVICE_TURN_OFF_SCHEMA
-    )
+    async def async_handle_service(call: ServiceCall) -> None:
+        runtime_data = _get_runtime_data(hass, call.data[CONF_HAL_NAME])
+        if not await command(runtime_data.client):
+            _LOGGER.error("A HAL command failed for %s", call.data[CONF_HAL_NAME])
+            raise HomeAssistantError
+        await runtime_data.coordinator.async_request_refresh()
 
-    _LOGGER.debug("Defining intercom_enable service")
+    return async_handle_service
 
-    async def intercom_enable(service):
-        """Enable Intercom Interrupt mode."""
-        hal_name = service.data[CONF_HAL_NAME]
-        _LOGGER.debug(
-            f"intercom_enable: Enabling Intercom Interupt mode for HAL unit {hal_name} from {hal_collect}."
-        )
-        await hass.async_add_executor_job(hal_collect[hal_name].intercom_enable)
 
-    _LOGGER.debug(
-        f"async_setp: Registering service {SERVICE_INTERCOM_ENABLE} for domain {DOMAIN} "
-        f"with schema {SERVICE_INTERCOM_ENABLE_SCHEMA}."
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_INTERCOM_ENABLE,
-        intercom_enable,
-        schema=SERVICE_INTERCOM_ENABLE_SCHEMA,
-    )
+def _make_set_select_interval_handler(
+    hass: HomeAssistant,
+) -> Callable[[ServiceCall], Awaitable[None]]:
+    """Create the select interval service handler."""
 
-    _LOGGER.debug("Defining intercom_disable service")
+    async def async_set_select_interval(call: ServiceCall) -> None:
+        runtime_data = _get_runtime_data(hass, call.data[CONF_HAL_NAME])
+        runtime_data.client.set_select_interval(call.data[CONF_HAL_SELECT_INTERVAL])
 
-    async def intercom_disable(service):
-        """Disable Intercom Interrupt mode."""
-        hal_name = service.data[CONF_HAL_NAME]
-        _LOGGER.debug(
-            f"intercom_disable: Disabling Intercom Interupt mode for HAL unit {hal_name} from {hal_collect}."
-        )
-        await hass.async_add_executor_job(hal_collect[hal_name].intercom_disable)
+    return async_set_select_interval
 
-    _LOGGER.debug(
-        f"async_setp: Registering service {SERVICE_INTERCOM_DISABLE} for domain {DOMAIN} "
-        f"with schema {SERVICE_INTERCOM_DISABLE_SCHEMA}."
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_INTERCOM_DISABLE,
-        intercom_disable,
-        schema=SERVICE_INTERCOM_DISABLE_SCHEMA,
-    )
 
-    _LOGGER.debug(f"Defining set_select_interval service")
-
-    async def set_select_interval(service):
-        """Turn off all zones."""
-        hal_name = service.data[CONF_HAL_NAME]
-        select_interval = service.data[CONF_HAL_SELECT_INTERVAL]
-        _LOGGER.debug(
-            f"turn_off: Setting select interval on HAL unit {hal_name} to {select_interval}."
-        )
-        await hass.async_add_executor_job(
-            hal_collect[hal_name].set_select_interval, select_interval
-        )
-
-    _LOGGER.debug(
-        f"async_setp: Registering service {SERVICE_SET_SELECT_INTERVAL} for domain {DOMAIN} "
-        f"with schema {SERVICE_SET_SELECT_INTERVAL_SCHEMA}."
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_SET_SELECT_INTERVAL,
-        set_select_interval,
-        schema=SERVICE_SET_SELECT_INTERVAL_SCHEMA,
-    )
-
-    if not conf:
-        return True
-
-    hass.async_create_task(
-        hass.config_entries.flow.async_init(
+def _register_services(hass: HomeAssistant) -> None:
+    """Register integration-wide services once."""
+    handlers = {
+        SERVICE_TURN_OFF: lambda client: client.turn_off(),
+        SERVICE_INTERCOM_ENABLE: lambda client: client.intercom_enable(),
+        SERVICE_INTERCOM_DISABLE: lambda client: client.intercom_disable(),
+    }
+    for service, command in handlers.items():
+        if not hass.services.has_service(DOMAIN, service):
+            hass.services.async_register(
+                DOMAIN,
+                service,
+                _make_command_handler(hass, command),
+                schema=_SERVICE_SCHEMAS[service],
+            )
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_SELECT_INTERVAL):
+        hass.services.async_register(
             DOMAIN,
-            context={"source": SOURCE_IMPORT},
-            data=conf,
+            SERVICE_SET_SELECT_INTERVAL,
+            _make_set_select_interval_handler(hass),
+            schema=_SERVICE_SCHEMAS[SERVICE_SET_SELECT_INTERVAL],
         )
-    )
-
-    return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
-    """Set up HAL CA1006 multi-zone amplifier from a config entry."""
-    _LOGGER.debug(f"hal.__init__.async_setup_entry():hass ={hass}, entry = {entry}")
-    _LOGGER.debug(
-        f"entry.domain {entry.domain}, "
-        f"entry.title {entry.title}, "
-        f"entry.version {entry.version}, "
-        f"entry.data {entry.data}, "
-        f"entry.source {entry.source}, "
-        f"entry.options {entry.options}, "
-        f"entry.unique_id {entry.unique_id}, "
-        f"entry.entry_id {entry.entry_id}, "
-        f"entry.state {entry.state}."
-    )
+def _unregister_services(hass: HomeAssistant) -> None:
+    """Remove integration services after the final config entry unloads."""
+    for service in _SERVICE_SCHEMAS:
+        hass.services.async_remove(DOMAIN, service)
 
-    _LOGGER.debug(
-        f"async_setup_entry:Adding HALProtocol API to hass.data[{DOMAIN}][{entry.entry_id}]"
-    )
-    hal = hal_collect[entry.data[CONF_HAL_NAME]] = HALProtocol(
+
+async def async_setup_entry(hass: HomeAssistant, entry: HALConfigEntry) -> bool:
+    """Set up a HAL CA1006 amplifier from a config entry."""
+    client = HALProtocol(
         entry.data[CONF_HOST],
         entry.data[CONF_PORT],
         name=entry.data[CONF_HAL_NAME],
     )
-    hass.data[DOMAIN][entry.entry_id] = hal
-    _LOGGER.debug(
-        f"async_setup_entry:hass.data[{DOMAIN}][entry.entry_id] = {hass.data[DOMAIN][entry.entry_id]}"
-    )
+    client.enable_logger(_LOGGER)
+    client.set_select_interval(entry.data[CONF_HAL_SELECT_INTERVAL])
 
-    # Manually register a device for the overall HAL unit
+    if not await client.connect():
+        _LOGGER.warning(
+            "Unable to connect to HAL at %s:%s",
+            entry.data[CONF_HOST],
+            entry.data[CONF_PORT],
+        )
+        raise ConfigEntryNotReady
+
+    zone_ids = tuple(
+        zone_id
+        for zone_id in range(1, 7)
+        if entry.data.get(f"zone_{zone_id}_valid", True)
+    )
+    coordinator = HALDataUpdateCoordinator(hass, entry, client, zone_ids)
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except BaseException:
+        await client.disconnect()
+        raise
+
+    entry.runtime_data = HALRuntimeData(client=client, coordinator=coordinator)
+
+    device_identifier = entry.entry_id
     device_registry = dr.async_get(hass)
     device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, entry.data[CONF_HAL_NAME])},
+        identifiers={(DOMAIN, device_identifier)},
         manufacturer=MANUFACTURER,
         name=entry.data[CONF_HAL_NAME],
         model=MODEL,
-        sw_version=entry.data["sw_version"],
-    )
-    # We need to centralize connection/disconnection logic since we have more than one platform
-    while not await hass.async_add_executor_job(hal.connect):
-        _LOGGER.warning(
-            f"Unable to connect to HAL at {entry.data[CONF_PORT]}:{entry.data[CONF_PORT]}. "
-            f"Retry in {HAL_CONNECT_RETRY_INTERVAL} seconds"
-        )
-        asyncio.sleep(HAL_CONNECT_RETRY_INTERVAL)
-
-    await hass.async_add_executor_job(hal.enable_logger)
-    await hass.async_add_executor_job(
-        hal.set_select_interval, entry.data[CONF_HAL_SELECT_INTERVAL]
+        sw_version=entry.data.get("sw_version", client.get_version()),
     )
 
-    _LOGGER.debug(
-        f"hal.__init__.async_setup_entry: Setting up entry {entry} for platforms {PLATFORMS}."
-    )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await client.disconnect()
+        raise
 
+    _register_services(hass)
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
+async def async_unload_entry(hass: HomeAssistant, entry: HALConfigEntry) -> bool:
     """Unload a config entry."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
 
-    # Disconnect from HAL gracefully before unloading
-    hal = hass.data[DOMAIN][entry.entry_id]
-    _LOGGER.debug(
-        f"async_unload_entry: Disconnecting from HAL {entry.data[CONF_HAL_NAME]}"
-        f" with handle {hal}."
-    )
-    await hass.async_add_executor_job(hal.disconnect)
+    await entry.runtime_data.client.disconnect()
 
-    _LOGGER.debug(f"async_unload_entry: hass {hass}, entry {entry}.")
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not any(
+        other.entry_id != entry.entry_id and other.state is ConfigEntryState.LOADED
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        _unregister_services(hass)
 
-    _LOGGER.debug(f"async_unload_entry: unload_ok {unload_ok}.")
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
-
-    return unload_ok
+    return True

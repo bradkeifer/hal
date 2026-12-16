@@ -3,12 +3,11 @@
     "config": {
         "step": {
             "user": {
-                "description": "If you need help with the configuration have a look here: https://github.com/bradkeifer/hal",
+                "description": "Connect to a HAL CA1006 amplifier and choose its active zones and sources.",
                 "data": {
                     "host": "Host",
                     "port": "Port",
                     "hal_name": "Device Name",
-                    "scan_interval": "Scan Interval",
                     "hal_select_interval": "HAL Select Interval (s)",
                     "zone_1_valid": "Zone 1 has speakers?",
                     "zone_1": "Zone 1 Friendly Name",
@@ -41,12 +40,11 @@
                 }
             },
             "reconfigure": {
-                "description": "If you need help with the configuration have a look here: https://github.com/bradkeifer/hal",
+                "description": "Update this amplifier's connection or active zones and sources. Existing entity identities are kept when changing its device name.",
                 "data": {
                     "host": "Host",
                     "port": "Port",
                     "hal_name": "Device Name",
-                    "scan_interval": "Scan Interval",
                     "hal_select_interval": "HAL Select Interval (s)",
                     "zone_1_valid": "Zone 1 has speakers?",
                     "zone_1": "Zone 1 Friendly Name",
@@ -82,7 +80,8 @@
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Device is not a HAL CA1006",
-            "unknown": "Unknown error occurred."
+            "unknown": "Unknown error occurred.",
+            "already_configured": "Another HAL entry already uses this host and port."
         },
         "abort": {
             "already_configured": "This entry is already configured."
