@@ -152,10 +152,9 @@ class HALZoneMediaPlayer(
 
     async def _async_command(self, command: Callable[[], Awaitable[bool]]) -> None:
         """Run a HAL command and refresh this zone."""
-        if not await command():
+        if not await self.coordinator.async_execute_command(self._zone_id, command):
             _LOGGER.error("HAL command failed for zone %s", self._zone_id)
             raise HomeAssistantError
-        await self.coordinator.async_refresh_zone(self._zone_id)
 
     @override
     async def async_turn_on(self) -> None:

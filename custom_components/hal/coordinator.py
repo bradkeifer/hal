@@ -13,6 +13,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import HAL_SCAN_INTERVAL
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from halca1006 import HALProtocol
     from homeassistant.core import HomeAssistant
 
@@ -47,6 +49,8 @@ class HALDataUpdateCoordinator(DataUpdateCoordinator[dict[int, HALZoneState]]):
         self.client = client
         self.zone_ids = zone_ids
         self._data_lock = asyncio.Lock()
+        self._polling = False
+        self._command_refreshes: dict[int, HALZoneState] = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -55,15 +59,20 @@ class HALDataUpdateCoordinator(DataUpdateCoordinator[dict[int, HALZoneState]]):
             update_interval=timedelta(seconds=HAL_SCAN_INTERVAL),
         )
 
-    async def async_refresh_zone(self, zone_id: int) -> None:
-        """Refresh one zone and publish it alongside the cached states."""
+    async def async_execute_command(
+        self, zone_id: int, command: Callable[[], Awaitable[bool]]
+    ) -> bool:
+        """Run a command and refresh its zone before polling continues."""
         async with self._data_lock:
             current_data = self.data
             if current_data is None:
                 _LOGGER.error(
-                    "Cannot refresh a HAL zone before the initial coordinator update"
+                    "Cannot command a HAL zone before the initial coordinator update"
                 )
                 raise UpdateFailed
+
+            if not await command():
+                return False
 
             try:
                 await self._async_ensure_connected()
@@ -74,24 +83,36 @@ class HALDataUpdateCoordinator(DataUpdateCoordinator[dict[int, HALZoneState]]):
 
             data = dict(current_data)
             data[zone_id] = zone_state
+            if self._polling:
+                self._command_refreshes[zone_id] = zone_state
             # Keep targeted refreshes from restarting the full-poll timer.
             self.data = data
             self.last_update_success = True
             self.async_update_listeners()
+            return True
 
     async def _async_update_data(self) -> dict[int, HALZoneState]:
         """Refresh all configured zones."""
-        async with self._data_lock:
-            data: dict[int, HALZoneState] = {}
-            try:
-                if self.zone_ids:
+        data: dict[int, HALZoneState] = {}
+        self._polling = True
+        self._command_refreshes.clear()
+        try:
+            for zone_id in self.zone_ids:
+                async with self._data_lock:
                     await self._async_ensure_connected()
-                for zone_id in self.zone_ids:
                     data[zone_id] = await self._async_fetch_zone(zone_id)
-            except (ConnectionError, OSError) as err:
-                _LOGGER.warning("Error communicating with HAL: %s", err)
-                raise UpdateFailed from err
+                    # Prefer this later poll result over any command refresh.
+                    self._command_refreshes.pop(zone_id, None)
+        except (ConnectionError, OSError) as err:
+            _LOGGER.warning("Error communicating with HAL: %s", err)
+            raise UpdateFailed from err
+        else:
+            # Keep command results for zones already read earlier in this sweep.
+            data.update(self._command_refreshes)
             return data
+        finally:
+            self._polling = False
+            self._command_refreshes.clear()
 
     async def _async_ensure_connected(self) -> None:
         """Reconnect to the amplifier if necessary."""
