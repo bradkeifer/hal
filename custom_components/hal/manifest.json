@@ -1,7 +1,7 @@
 {
   "domain": "hal",
   "name": "HAL CA1006 multi-zone amplifier",
-  "version": "2026.12.0",
+  "version": "2026.12.4",
   "integration_type": "hub",
   "documentation": "https://github.com/bradkeifer/hal",
   "issue_tracker": "https://github.com/bradkeifer/hal/issues",
@@ -10,7 +10,7 @@
   ],
   "config_flow": true,
   "requirements": [
-    "halca1006==1.0.0"
+    "halca1006==1.0.1"
   ],
   "loggers": [
     "halca1006"
