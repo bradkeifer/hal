@@ -10,7 +10,7 @@
   ],
   "config_flow": true,
   "requirements": [
-    "halca1006==1.0.1"
+    "halca1006==1.0.2"
   ],
   "loggers": [
     "halca1006"
