@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -45,6 +46,7 @@ class HALDataUpdateCoordinator(DataUpdateCoordinator[dict[int, HALZoneState]]):
         """Initialize the coordinator."""
         self.client = client
         self.zone_ids = zone_ids
+        self._data_lock = asyncio.Lock()
         super().__init__(
             hass,
             _LOGGER,
@@ -53,28 +55,55 @@ class HALDataUpdateCoordinator(DataUpdateCoordinator[dict[int, HALZoneState]]):
             update_interval=timedelta(seconds=HAL_SCAN_INTERVAL),
         )
 
+    async def async_refresh_zone(self, zone_id: int) -> None:
+        """Refresh one zone and publish it alongside the cached states."""
+        async with self._data_lock:
+            current_data = self.data
+            if current_data is None:
+                _LOGGER.error(
+                    "Cannot refresh a HAL zone before the initial coordinator update"
+                )
+                raise UpdateFailed
+
+            try:
+                await self._async_ensure_connected()
+                zone_state = await self._async_fetch_zone(zone_id)
+            except (ConnectionError, OSError) as err:
+                _LOGGER.warning("Error communicating with HAL: %s", err)
+                raise UpdateFailed from err
+
+            data = dict(current_data)
+            data[zone_id] = zone_state
+            self.async_set_updated_data(data)
+
     async def _async_update_data(self) -> dict[int, HALZoneState]:
         """Refresh all configured zones."""
-        data: dict[int, HALZoneState] = {}
-        try:
-            if (
-                self.zone_ids
-                and not self.client.is_connected()
-                and not await self.client.connect()
-            ):
-                _LOGGER.warning("Unable to reconnect to the HAL amplifier")
-                raise UpdateFailed
-            for zone_id in self.zone_ids:
-                if not await self.client.get_zone_info(str(zone_id)):
-                    _LOGGER.warning("Unable to read HAL zone %s", zone_id)
-                    raise UpdateFailed
-                data[zone_id] = HALZoneState(
-                    power=self.client.get_power(zone_id),
-                    source=self.client.get_source(zone_id),
-                    volume=self.client.get_volume(zone_id),
-                    mute=self.client.get_mute(zone_id),
-                )
-        except (ConnectionError, OSError) as err:
-            _LOGGER.warning("Error communicating with HAL: %s", err)
-            raise UpdateFailed from err
-        return data
+        async with self._data_lock:
+            data: dict[int, HALZoneState] = {}
+            try:
+                if self.zone_ids:
+                    await self._async_ensure_connected()
+                for zone_id in self.zone_ids:
+                    data[zone_id] = await self._async_fetch_zone(zone_id)
+            except (ConnectionError, OSError) as err:
+                _LOGGER.warning("Error communicating with HAL: %s", err)
+                raise UpdateFailed from err
+            return data
+
+    async def _async_ensure_connected(self) -> None:
+        """Reconnect to the amplifier if necessary."""
+        if not self.client.is_connected() and not await self.client.connect():
+            _LOGGER.warning("Unable to reconnect to the HAL amplifier")
+            raise UpdateFailed
+
+    async def _async_fetch_zone(self, zone_id: int) -> HALZoneState:
+        """Fetch the current state for one zone."""
+        if not await self.client.get_zone_info(str(zone_id)):
+            _LOGGER.warning("Unable to read HAL zone %s", zone_id)
+            raise UpdateFailed
+        return HALZoneState(
+            power=self.client.get_power(zone_id),
+            source=self.client.get_source(zone_id),
+            volume=self.client.get_volume(zone_id),
+            mute=self.client.get_mute(zone_id),
+        )
