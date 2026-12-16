@@ -74,7 +74,10 @@ class HALDataUpdateCoordinator(DataUpdateCoordinator[dict[int, HALZoneState]]):
 
             data = dict(current_data)
             data[zone_id] = zone_state
-            self.async_set_updated_data(data)
+            # Keep targeted refreshes from restarting the full-poll timer.
+            self.data = data
+            self.last_update_success = True
+            self.async_update_listeners()
 
     async def _async_update_data(self) -> dict[int, HALZoneState]:
         """Refresh all configured zones."""
