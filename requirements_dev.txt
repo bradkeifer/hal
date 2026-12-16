@@ -1,3 +1,4 @@
 -r requirements_lint.txt
 colorlog==6.10.1
+halca1006==1.0.0
 homeassistant==2026.6.4

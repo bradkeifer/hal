@@ -56,6 +56,12 @@ Home Assistant instance running and already configured with the included
 [`configuration.yaml`](./config/configuration.yaml)
 file.
 
+Run the integration tests with:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under its MIT License.
