@@ -56,7 +56,6 @@ HAL_MUTED = "01"
 HAL_NOT_MUTED = "00"
 
 HAL_SCAN_INTERVAL = 10  # Seconds
-HAL_CONNECT_RETRY_INTERVAL = 10  # Seconds
 
 SERVICE_TURN_OFF = "turn_off"
 SERVICE_INTERCOM_ENABLE = "intercom_enable"
