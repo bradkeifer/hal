@@ -1,19 +1,19 @@
 {
   "domain": "hal",
   "name": "HAL CA1006 multi-zone amplifier",
-  "version": "2026.12.5",
-  "integration_type": "hub",
-  "documentation": "https://github.com/bradkeifer/hal",
-  "issue_tracker": "https://github.com/bradkeifer/hal/issues",
   "codeowners": [
     "@bradkeifer"
   ],
   "config_flow": true,
-  "requirements": [
-    "halca1006==1.0.2"
-  ],
+  "documentation": "https://github.com/bradkeifer/hal",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/bradkeifer/hal/issues",
   "loggers": [
     "halca1006"
   ],
-  "iot_class": "local_polling"
+  "requirements": [
+    "halca1006==1.0.2"
+  ],
+  "version": "2026.12.5"
 }
